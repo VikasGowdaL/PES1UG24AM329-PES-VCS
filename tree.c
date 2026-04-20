@@ -15,7 +15,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
-
+#include "index.h"
 // ─── Mode Constants ─────────────────────────────────────────────────────────
 
 #define MODE_FILE      0100644
@@ -129,9 +129,66 @@ int tree_serialize(const Tree *tree, void **data_out, size_t *len_out) {
 //   - object_write    : save that binary buffer to the store as OBJ_TREE
 //
 // Returns 0 on success, -1 on error.
+
+static int write_tree_level(IndexEntry *entries, int count, const char *prefix, ObjectID *id_out) {
+    Tree tree;
+    tree.count = 0;
+
+    int i = 0;
+    while (i < count) {
+        const char *path = entries[i].path;
+
+        if (prefix && strncmp(path, prefix, strlen(prefix)) == 0)
+            path += strlen(prefix);
+
+        char *slash = strchr(path, '/');
+
+        if (!slash) {
+            TreeEntry *e = &tree.entries[tree.count++];
+            e->mode = entries[i].mode;
+            strncpy(e->name, path, sizeof(e->name) - 1);
+            e->hash = entries[i].hash;
+            i++;
+        } else {
+            char dirname[256];
+            int dirlen = slash - path;
+            strncpy(dirname, path, dirlen);
+            dirname[dirlen] = '\0';
+
+            char subprefix[512];
+            if (prefix)
+                snprintf(subprefix, sizeof(subprefix), "%s%s/", prefix, dirname);
+            else
+                snprintf(subprefix, sizeof(subprefix), "%s/", dirname);
+
+            int j = i;
+            while (j < count && strncmp(entries[j].path, subprefix, strlen(subprefix)) == 0)
+                j++;
+
+            ObjectID sub_id;
+            if (write_tree_level(entries + i, j - i, subprefix, &sub_id) != 0)
+                return -1;
+
+            TreeEntry *e = &tree.entries[tree.count++];
+            e->mode = MODE_DIR;
+            strncpy(e->name, dirname, sizeof(e->name) - 1);
+            e->hash = sub_id;
+
+            i = j;
+        }
+    }
+
+    void *data;
+    size_t len;
+    if (tree_serialize(&tree, &data, &len) != 0) return -1;
+    int ret = object_write(OBJ_TREE, data, len, id_out);
+    free(data);
+    return ret;
+}
+
 int tree_from_index(ObjectID *id_out) {
-    // TODO: Implement recursive tree building
-    // (See Lab Appendix for logical steps)
-    (void)id_out;
-    return -1;
+    Index idx;
+    if (index_load(&idx) != 0) return -1;
+    if (idx.count == 0) return -1;
+    return write_tree_level(idx.entries, idx.count, NULL, id_out);
 }
